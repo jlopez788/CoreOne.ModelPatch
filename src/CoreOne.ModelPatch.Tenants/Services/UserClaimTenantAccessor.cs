@@ -2,7 +2,7 @@ using Microsoft.AspNetCore.Http;
 
 namespace CoreOne.ModelPatch.Tenants.Services;
 
-public class UserClaimTenantAccessor(string claimType) : HttpContexTenatAccessor
+public class UserClaimTenantAccessor(string claimType) : HttpContextTenantAccessor
 {
     public override string ToString() => claimType;
 

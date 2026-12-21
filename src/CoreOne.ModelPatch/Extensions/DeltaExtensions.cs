@@ -1,4 +1,8 @@
-﻿namespace CoreOne.ModelPatch.Extensions;
+using Newtonsoft.Json;
+using System.Reflection;
+using System.Text.Json.Serialization;
+
+namespace CoreOne.ModelPatch.Extensions;
 
 /// <summary>
 /// Extension methods for converting models to deltas
@@ -48,7 +52,7 @@ public static class DeltaExtensions
     /// <returns>Filtered delta for the target entity type</returns>
     public static Delta<TEntity> ToDelta<TEntity>(this object? model, params Expression<Func<TEntity, object?>>[] includedProperties) where TEntity : class, new()
     {
-        return Filter(ToDelta<TEntity>(model), includedProperties.Select(GetPropertyName));
+        return Filter(ToDelta<TEntity>(model), includedProperties.SelectMany(GetPropertyNames));
     }
 
     /// <summary>
@@ -83,14 +87,17 @@ public static class DeltaExtensions
     {
         var keep = new HashSet<string>(includedFields.Where(p => !string.IsNullOrWhiteSpace(p)), StringComparer.OrdinalIgnoreCase);
         if (keep.Count == 0)
+        {
+            delta.Clear();
             return delta;
+        }
 
         foreach (var key in delta.Keys.Where(p => !keep.Contains(p)).ToList())
             delta.Remove(key);
         return delta;
     }
 
-    private static string GetPropertyName<TEntity>(Expression<Func<TEntity, object?>> expression) where TEntity : class, new()
+    private static IEnumerable<string> GetPropertyNames<TEntity>(Expression<Func<TEntity, object?>> expression) where TEntity : class, new()
     {
         var member = expression.Body switch {
             MemberExpression direct => direct,
@@ -98,6 +105,12 @@ public static class DeltaExtensions
             _ => throw new ArgumentException("Included properties must be simple member access expressions", nameof(expression))
         };
 
-        return member.Member.Name;
+        yield return member.Member.Name;
+        var newtonName = member.Member.GetCustomAttribute<JsonPropertyAttribute>()?.PropertyName;
+        if (!string.IsNullOrWhiteSpace(newtonName))
+            yield return newtonName;
+        var stjName = member.Member.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name;
+        if (!string.IsNullOrWhiteSpace(stjName))
+            yield return stjName;
     }
 }

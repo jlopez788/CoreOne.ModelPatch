@@ -1,11 +1,11 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <TargetFrameworks>net10.0;net9.0</TargetFrameworks>
+        <TargetFrameworks>net11.0;net10.0;net9.0</TargetFrameworks>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <LangVersion>latest</LangVersion>
-        <Version>1.0.1</Version>
+        <Version>1.1.0</Version>
         <Title>CoreOne.ModelPatch.Abstract</Title>
         <Authors>Juan Lopez</Authors>
         <Company>Juan Lopez</Company>
@@ -14,12 +14,37 @@
         <Product>CoreOne.ModelPatch.Abstract</Product>
         <PackageLicenseExpression>MIT</PackageLicenseExpression>
         <PackageReadmeFile>README.md</PackageReadmeFile>
+        <PackageIcon>CoreOne.ModelPatch.Abstract.jpeg</PackageIcon>
+    </PropertyGroup>
+
+    <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+        <GenerateDocumentationFile>True</GenerateDocumentationFile>
     </PropertyGroup>
 
     <ItemGroup>
         <None Include="README.md">
             <Pack>True</Pack>
             <PackagePath>\</PackagePath>
+        </None>
+        <None Include="CoreOne.ModelPatch.Abstract.jpeg">
+            <Pack>True</Pack>
+            <PackagePath>\</PackagePath>
+        </None>
+        <None Include="..\..\.github\skills\coreone-modelpatch\SKILL.md" Link="Skills\AGENTS.md" Visible="false">
+            <Pack>True</Pack>
+            <PackagePath>\AGENTS.md</PackagePath>
+        </None>
+        <None Include="..\..\.github\skills\coreone-modelpatch\**\*" LinkBase="Skills\coreone-modelpatch" Visible="false">
+            <Pack>True</Pack>
+            <PackagePath>skills\coreone-modelpatch\%(RecursiveDir)%(Filename)%(Extension)</PackagePath>
+        </None>
+        <None Include="buildTransitive\CoreOne.ModelPatch.Abstract.targets" Visible="false">
+            <Pack>True</Pack>
+            <PackagePath>buildTransitive\CoreOne.ModelPatch.Abstract.targets</PackagePath>
+        </None>
+        <None Include="buildTransitive\CoreOne.ModelPatch.Abstract.targets" Link="build\CoreOne.ModelPatch.Abstract.targets" Visible="false">
+            <Pack>True</Pack>
+            <PackagePath>build\CoreOne.ModelPatch.Abstract.targets</PackagePath>
         </None>
     </ItemGroup>
 
@@ -31,7 +56,11 @@
         <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.5" />
     </ItemGroup>
 
+    <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+        <PackageReference Include="Microsoft.EntityFrameworkCore" Version="11.0.1" />
+    </ItemGroup>
+
     <ItemGroup>
-        <PackageReference Include="CoreOne" Version="1.4.0.6" />
+        <PackageReference Include="CoreOne" Version="1.8.2" />
     </ItemGroup>
 </Project>

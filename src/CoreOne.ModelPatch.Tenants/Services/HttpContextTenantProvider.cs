@@ -16,7 +16,7 @@ public class HttpContextTenantProvider(IHttpContextAccessor httpContextAccessor,
         object? getTenantKey()
         {
             var context = httpContextAccessor.HttpContext;
-            return context is null ? null : (options.TenatAccessor?.GetTenantKey(context));
+            return context is null ? null : options.TenantAccessor?.GetTenantKey(context);
         }
     }
 }

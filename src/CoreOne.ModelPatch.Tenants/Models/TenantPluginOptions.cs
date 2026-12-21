@@ -8,18 +8,38 @@ namespace CoreOne.ModelPatch.Tenants;
 public class TenantPluginOptions
 {
     /// <summary>
-    /// Entity types that support multi-tenancy.
-    /// If empty, all entities with the TenantIdPropertyName are treated as multi-tenant.
+    /// Entity types that support multi-tenancy in addition to entities decorated with <c>[TenantOwned]</c>.
     /// </summary>
     public HashSet<Type> MultiTenantEntityTypes { get; init; } = [];
 
     /// <summary>
     /// Tenant accessor to extract tenant ID from HttpContext
     /// </summary>
-    public HttpContexTenatAccessor? TenatAccessor { get; set; }
+    public HttpContextTenantAccessor? TenantAccessor { get; set; }
+
     /// <summary>
-    /// Whether to throw an exception when the tenant ID doesn't match during validation.
+    /// Obsolete alias for <see cref="TenantAccessor"/>.
+    /// </summary>
+    [Obsolete("Use TenantAccessor instead.")]
+    public HttpContextTenantAccessor? TenatAccessor
+    {
+        get => TenantAccessor;
+        set => TenantAccessor = value;
+    }
+
+    /// <summary>
+    /// Whether to fail the patch operation when the tenant ID doesn't match during validation.
     /// If false, logs a warning instead.
     /// </summary>
-    public bool ThrowOnTenantMismatch { get; set; } = true;
+    public bool FailOnTenantMismatch { get; set; } = true;
+
+    /// <summary>
+    /// Obsolete alias for <see cref="FailOnTenantMismatch"/>.
+    /// </summary>
+    [Obsolete("Use FailOnTenantMismatch instead.")]
+    public bool ThrowOnTenantMismatch
+    {
+        get => FailOnTenantMismatch;
+        set => FailOnTenantMismatch = value;
+    }
 }

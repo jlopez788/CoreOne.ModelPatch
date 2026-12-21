@@ -2,24 +2,50 @@ using CoreOne.Identity.Attributes;
 using CoreOne.Identity.Contracts;
 using CoreOne.ModelPatch.Abstract;
 using CoreOne.ModelPatch.Abstract.Models;
+using CoreOne.ModelPatch.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using System.Reflection;
 
 namespace CoreOne.ModelPatch.Tenants.Plugins;
 
 /// <summary>
-/// Plugin that validates an entity belongs to the current tenant after patching.
-/// Ensures that updates to existing entities don't violate tenant isolation.
+/// Plugin that validates and enforces tenant isolation before patching.
+/// Ensures that incoming deltas and updates to existing entities belong to the current tenant.
 /// </summary>
-public class TenantPrePatchPlugin(ITenantProvider tenantProvider, TenantPluginOptions options, ILogger<TenantPrePatchPlugin> logger) : IPrePatchPlugin
+public class TenantPrePatchPlugin : IPrePatchPlugin
 {
-    private readonly TenantPluginOptions _options = options ?? new TenantPluginOptions();
-    private readonly ITenantProvider _tenantProvider = tenantProvider ?? throw new ArgumentNullException(nameof(tenantProvider));
-    public int Order => 9999; // Run early in the pipeline, after patch is applied
+    private readonly ILogger<TenantPrePatchPlugin> _logger;
+    private readonly ModelOptions _modelOptions;
+    private readonly TenantPluginOptions _options;
+    private readonly ITenantProvider _tenantProvider;
+
+    public TenantPrePatchPlugin(
+        ITenantProvider tenantProvider,
+        TenantPluginOptions options,
+        ILogger<TenantPrePatchPlugin> logger)
+        : this(tenantProvider, options, Options.Create(new ModelOptions()), logger)
+    { }
+
+    public TenantPrePatchPlugin(
+        ITenantProvider tenantProvider,
+        TenantPluginOptions options,
+        IOptions<ModelOptions> modelOptions,
+        ILogger<TenantPrePatchPlugin> logger)
+    {
+        _tenantProvider = tenantProvider ?? throw new ArgumentNullException(nameof(tenantProvider));
+        _options = options ?? new TenantPluginOptions();
+        _modelOptions = modelOptions?.Value ?? new ModelOptions();
+        _logger = logger;
+    }
+
+    public int Order => 9999; // Run early in the pre-patch pipeline, before patch is applied
 
     public async ValueTask<IResult> Execute(ModelProcessContext context, CancellationToken cancellationToken = default)
     {
-        if (context.Type.GetCustomAttribute<TenantOwnedAttribute>() is null)
+        var isMultiTenant = context.Type.GetCustomAttribute<TenantOwnedAttribute>() is not null
+            || _options.MultiTenantEntityTypes.Contains(context.Type);
+        if (!isMultiTenant)
             return Result.Ok;
 
         var tenantInfo = context.Context.Properties
@@ -32,27 +58,28 @@ public class TenantPrePatchPlugin(ITenantProvider tenantProvider, TenantPluginOp
             return Result.Ok;
 
         // Get current tenant ID
-        var tenantKey = await _tenantProvider.GetTenantKey();
+        var tenantKey = await _tenantProvider.GetTenantKey().ConfigureAwait(false);
         if (tenantKey is null)
         {
-            logger.LogWarning("Unable to resolve tenant ID for validation of entity type {EntityType}", context.Type.Name);
+            _logger.LogWarning("Unable to resolve tenant ID for validation of entity type {EntityType}", context.Type.Name);
             return Result.Fail("Tenant key is required");
         }
 
-        var tenantPropertyName = tenantInfo.metadata.Name;
-        var hasIncomingTenant = context.Delta.TryGetValue(tenantPropertyName, out var incomingTenant);
-        if (hasIncomingTenant)
+        var match = _modelOptions.ResolveDeltaField(new DeltaFieldLookup(context.Delta, tenantInfo.metadata));
+        if (match.Found)
         {
-            if (!TenantKeysMatch(incomingTenant, tenantKey))
+            if (!TenantKeysMatch(match.Value, tenantKey))
             {
                 var message = $"Tenant key mismatch for {context.Type.Name}.";
-                logger.LogWarning(message);
-                return Result.Fail(message);
+                _logger.LogWarning(message);
+                if (_options.FailOnTenantMismatch)
+                    return Result.Fail(message);
             }
         }
         else
         {
-            context.Delta[tenantPropertyName] = tenantKey;
+            var preferredName = _modelOptions.GetPreferredName(tenantInfo.metadata);
+            context.Delta[preferredName] = tenantKey;
         }
 
         if (context.State == CrudType.Updated)
@@ -61,8 +88,8 @@ public class TenantPrePatchPlugin(ITenantProvider tenantProvider, TenantPluginOp
             if (!TenantKeysMatch(currentTenant, tenantKey))
             {
                 var message = $"Entity of type {context.Type.Name} does not belong to tenant {currentTenant}. Found tenant {tenantKey}.";
-                logger.LogWarning(message);
-                return _options.ThrowOnTenantMismatch ? Result.Fail(message) : Result.Ok;
+                _logger.LogWarning(message);
+                return _options.FailOnTenantMismatch ? Result.Fail(message) : Result.Ok;
             }
         }
 

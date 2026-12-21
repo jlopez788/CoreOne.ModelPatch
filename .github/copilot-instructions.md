@@ -1,5 +1,8 @@
 # CoreOne.ModelPatch AI Coding Instructions
 
+## Agent Skill (Start Here When Consuming CoreOne.ModelPatch)
+For exact public APIs, extensions, plugin ordering, key generation, and multi-tenancy usage, consult [`.github/skills/coreone-modelpatch/SKILL.md`](./skills/coreone-modelpatch/SKILL.md) and [`.github/skills/coreone-modelpatch/references/api-signatures.md`](./skills/coreone-modelpatch/references/api-signatures.md) instead of scanning library source files.
+
 ## Project Overview
 CoreOne.ModelPatch is a .NET 9/10 library (v1.5.0) that enables partial entity updates (PATCH operations) in EF Core applications. It converts partial model data into `Delta<T>` objects and intelligently patches EF Core entities while handling nested relationships, unique constraints, and parent-child foreign key relationships.
 

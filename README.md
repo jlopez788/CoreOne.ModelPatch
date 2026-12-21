@@ -44,9 +44,9 @@ dotnet add package CoreOne.ModelPatch.Tenants
 ```
 
 **Requirements:**
-- net9.0 or net10.0
-- EF Core 9.0.9+ on net9.0, EF Core 10.0.5+ on net10.0
-- CoreOne 1.4.0.6+ (automatically installed as dependency)
+- net9.0, net10.0, or net11.0
+- EF Core 9.0.9+ on net9.0, EF Core 10.0.5+ on net10.0, EF Core 11.0.1+ on net11.0
+- CoreOne 1.8.2+ (automatically installed as dependency)
 
 ## 🏗️ Setup
 
@@ -391,11 +391,11 @@ You can still provide a custom `NameResolver` when you need non-attribute-based 
 - `StrictPropertyMatching = false`
 - `ValidateConcurrencyTokens = true`
 - `RequireConcurrencyTokenForUpdates = false`
-- `KeyGenerator = GuidGenerator` (creates version 7 GUID keys wrapped in `KeyModel`)
+- Default DI key generators: `IKeyGenerator<Guid>` (`GuidGenerator`, creating version 7 GUIDs) and open-generic `IKeyGenerator<>` (`StronglyTypedIdGenerator<>`)
 
 Additional options:
 
-- `KeyGenerators: Data<Type, IKeyGenerator>` — per-type generators checked before `KeyGenerator`
+- `KeyGenerators: Data<Type, IKeyGenerator>` — per-key-type generators checked before DI `IKeyGenerator<TKey>` registrations (can also be configured via `options.AddKeyGenerator(...)`)
 - `IgnoreFields: DataHashSet<Type, string>` — properties excluded from patches per entity type
 - `Comparer: Data<Type, IEqualityComparer>` — type-specific equality comparers
 - `ExcludePlugins: HashSet<Type>` — plugin types to skip per `ModelOptions` context
@@ -429,16 +429,18 @@ if (result.ResultType == ResultType.Success)
 
 ### Custom Key Generation
 
-Implement `IKeyGenerator` for custom primary key generation:
+Implement `IKeyGenerator<TKey>` (or `IKeyGenerator`) and register it per key type via `ModelOptions.AddKeyGenerator(...)` or `ModelOptions.KeyGenerators`:
 
 ```csharp
-public class CustomKeyGenerator : IKeyGenerator
+public class CustomGuidGenerator : IKeyGenerator<Guid>
 {
-    public KeyModel Create() => KeyModel.Create(Guid.CreateVersion7());
+    public Guid Create() => Guid.CreateVersion7();
+
+    public KeyModel CreateKey() => KeyModel.Create(Create());
 }
 
 services.Configure<ModelOptions>(options => {
-    options.KeyGenerator = new CustomKeyGenerator();
+    options.AddKeyGenerator(new CustomGuidGenerator());
 });
 ```
 
@@ -455,12 +457,14 @@ public readonly partial struct NoteId : ICoreId<NoteId>
 // Example custom generator for NoteId
 public sealed class NoteIdKeyGenerator : IKeyGenerator<NoteId>
 {
-    public KeyModel Create() => KeyModel.Create(NoteId.Create());
+    public NoteId Create() => NoteId.Create();
+
+    public KeyModel CreateKey() => KeyModel.Create(Create());
 }
 ```
 
-For runtime patching, the built-in primary-key auto-generation path currently targets `Guid`/`Guid?` key properties.
-For other key property types, include the key value in the incoming delta/model payload or provide a custom patch pipeline.
+For runtime patching, `Guid`, `Guid?`, and `ICoreId<,>` key properties are auto-generated out of the box via the default DI registrations.
+For other key types (such as `int`, `long`, or `string`), register a custom `IKeyGenerator<TKey>` via `ModelOptions.AddKeyGenerator(...)` (or DI) to enable auto-generation, or include the key value in the incoming delta/model payload.
 
 ### Plugin Pipeline
 
@@ -483,7 +487,7 @@ services.TryAddEnumerable(ServiceDescriptor.Scoped<IPostPatchPlugin, MyCustomPos
 
 ### Restricting Property Updates
 
-Apply `[PatchRestrict]` to entity properties to control what can be patched:
+Apply `[PatchRestrict]` to entity properties to control what can be updated during patch operations (`CrudType.Updated`):
 
 ```csharp
 public class User
@@ -491,11 +495,11 @@ public class User
     [Key] public Guid Id { get; set; }
     public string Name { get; set; }
 
-    // Silently removed from delta before patching
+    // Silently removed from delta on updates
     [PatchRestrict(PatchRestrictionType.DenyUpdateSilently)]
     public DateTime CreatedAt { get; set; }
 
-    // Fails the patch if present in the delta
+    // Fails the patch if present in an update delta
     [PatchRestrict(PatchRestrictionType.DenyUpdateBadRequest)]
     public string Role { get; set; }
 }
@@ -512,7 +516,8 @@ services.AddModelPatch();
 
 // Default HttpContext tenant provider
 services.AddTenantSupport(options => {
-    options.ThrowOnTenantMismatch = true;
+    options.TenantAccessor = new UserClaimTenantAccessor("tenant_id");
+    options.FailOnTenantMismatch = true;
 });
 ```
 
@@ -520,7 +525,7 @@ Or register a custom tenant provider:
 
 ```csharp
 services.AddTenantSupport<MyTenantProvider>(options => {
-    options.ThrowOnTenantMismatch = true;
+    options.FailOnTenantMismatch = true;
 });
 ```
 
@@ -896,19 +901,21 @@ var patchResult = await dataService.Patch(delta, token);
 
 ### Current Notes
 
-- `IKeyGenerator.Create()` now returns `KeyModel`.
-- `IKeyGenerator<TKey>` support is available for strongly typed key scenarios.
-- `AddModelPatch(...)` registers `IDataModelService<TContext>`, `IKeyGenerator`, and open-generic `IKeyGenerator<TKey>`.
+- `IKeyGenerator.CreateKey()` returns `KeyModel`, while `IKeyGenerator<TKey>.Create()` returns `TKey`.
+- `IKeyGenerator<TKey>` support is available for strongly typed key scenarios (`Guid`, `Guid?`, and `ICoreId<,>`).
+- `AddModelPatch(...)` registers `IDataModelService<TContext>`, `IKeyGenerator<Guid>`, and open-generic `IKeyGenerator<>`.
+- Per-key-type generators are configured via `ModelOptions.KeyGenerators` or `ModelOptions.AddKeyGenerator(...)`.
 - Concurrency token validation options (`ValidateConcurrencyTokens`, `RequireConcurrencyTokenForUpdates`) are part of `ModelOptions`.
-- `ModelAttributeValidationPlugin` enforces `[PatchRestrict]` attribute rules on entity properties.
+- `ModelAttributeValidationPlugin` enforces `[PatchRestrict]` attribute rules on entity properties during updates.
 - `ModelOptions.ExcludePlugins` allows disabling specific built-in plugins per context.
+- In `CoreOne.ModelPatch.Tenants`, `TenantAccessor`, `FailOnTenantMismatch`, `HttpContextTenantAccessor`, and `HeaderTenantAccessor` replace the obsolete `TenatAccessor`, `ThrowOnTenantMismatch`, `HttpContexTenatAccessor`, and `AuthorizationHeaderTenantAccessor` APIs.
 
 ### Package Versions
 
-- **CoreOne.ModelPatch**: `1.5.0`
-- **CoreOne.ModelPatch.Abstract**: `1.0.0`
-- **CoreOne.ModelPatch.Tenants**: `1.0.0`
-- **CoreOne dependency**: `1.4.0.6`
+- **CoreOne.ModelPatch**: `1.5.2`
+- **CoreOne.ModelPatch.Abstract**: `1.0.1`
+- **CoreOne.ModelPatch.Tenants**: `1.0.1`
+- **CoreOne dependency**: `1.8.2`
 
 ## 🧪 Testing
 
@@ -926,13 +933,13 @@ See [COVERAGE_REPORT.md](COVERAGE_REPORT.md) for detailed coverage metrics.
 
 ## 📊 Test Coverage
 
-- Unit and integration tests run against both `net9.0` and `net10.0`
+- Unit and integration tests run against `net9.0`, `net10.0`, and `net11.0`
 - Current suite covers direct patching, DTO mapping, JSON naming helpers, unique indexes, and parent-child processing
 
 ## 🔗 Dependencies
 
-- **[CoreOne](https://www.nuget.org/packages/CoreOne/)** (1.4.0.6+) - Provides `Data<TKey, TValue>`, `IResult<T>`, reflection utilities
-- **Microsoft.EntityFrameworkCore** 9.0.9+ / 10.0.5+ - EF Core framework matched to the target framework
+- **[CoreOne](https://www.nuget.org/packages/CoreOne/)** (1.8.2+) - Provides `Data<TKey, TValue>`, `IResult<T>`, reflection utilities
+- **Microsoft.EntityFrameworkCore** 9.0.9+ / 10.0.5+ / 11.0.1+ - EF Core framework matched to the target framework
 - **[CoreOne.ModelPatch.Tenants](https://www.nuget.org/packages/CoreOne.ModelPatch.Tenants/)** (optional) - Tenant-aware pre-patch validation and tenant injection
 
 ## 🤝 Contributing
@@ -965,5 +972,5 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ---
 
 **Author:** Juan Lopez  
-**Version:** 1.5.0
-**Target Frameworks:** net9.0, net10.0
+**Version:** 1.5.2
+**Target Frameworks:** net9.0, net10.0, net11.0

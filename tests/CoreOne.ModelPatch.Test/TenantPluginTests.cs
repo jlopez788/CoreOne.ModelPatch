@@ -31,7 +31,7 @@ public class TenantPluginTests
         };
         var accessor = new HttpContextAccessor { HttpContext = context };
         var options = new TenantPluginOptions {
-            TenatAccessor = new UserClaimTenantAccessor("tenant")
+            TenantAccessor = new UserClaimTenantAccessor("tenant")
         };
         var provider = new HttpContextTenantProvider(accessor, options);
 
@@ -47,7 +47,7 @@ public class TenantPluginTests
         context.Request.Headers["X-Tenant-Id"] = "header-tenant";
         var accessor = new HttpContextAccessor { HttpContext = context };
         var provider = new HttpContextTenantProvider(accessor, new TenantPluginOptions {
-            TenatAccessor = new AuthorizationHeaderTenantAccessor("X-Tenant-Id")
+            TenantAccessor = new HeaderTenantAccessor("X-Tenant-Id")
         });
 
         var tenant = await provider.GetTenantKey();
@@ -65,7 +65,7 @@ public class TenantPluginTests
 
         var accessor = new HttpContextAccessor { HttpContext = context };
         var options = new TenantPluginOptions {
-            TenatAccessor = new RouteParameterTenantAccessor("tenantId")
+            TenantAccessor = new RouteParameterTenantAccessor("tenantId")
         };
         var provider = new HttpContextTenantProvider(accessor, options);
 
@@ -122,12 +122,12 @@ public class TenantPluginTests
         var root = new ServiceCollection()
             .AddLogging()
             .AddTenantSupport<MockTenantProvider>(provider => {
-                provider.TenatAccessor = new AuthorizationHeaderTenantAccessor("X-Custom-Tenant");
+                provider.TenantAccessor = new HeaderTenantAccessor("X-Custom-Tenant");
             })
             .BuildServiceProvider();
 
         var options = root.GetRequiredService<TenantPluginOptions>();
-        Assert.AreEqual("X-Custom-Tenant", options.TenatAccessor?.ToString());
+        Assert.AreEqual("X-Custom-Tenant", options.TenantAccessor?.ToString());
     }
 
     [TestMethod]
@@ -135,7 +135,7 @@ public class TenantPluginTests
     {
         var root = new ServiceCollection()
             .AddLogging()
-            .AddTenantSupport(p => p.TenatAccessor = new AuthorizationHeaderTenantAccessor("X-Tenant-Id"))
+            .AddTenantSupport(p => p.TenantAccessor = new HeaderTenantAccessor("X-Tenant-Id"))
             .BuildServiceProvider();
 
         using var scope = root.CreateScope();
@@ -145,7 +145,7 @@ public class TenantPluginTests
 
         Assert.IsInstanceOfType<HttpContextTenantProvider>(tenantProvider);
         Assert.IsNotNull(httpContextAccessor);
-        Assert.AreEqual("X-Tenant-Id", providerOptions.TenatAccessor?.ToString());
+        Assert.AreEqual("X-Tenant-Id", providerOptions.TenantAccessor?.ToString());
     }
 
     [TestMethod]
@@ -163,7 +163,7 @@ public class TenantPluginTests
     {
         var options = new TenantPluginOptions();
 
-        Assert.IsTrue(options.ThrowOnTenantMismatch);
+        Assert.IsTrue(options.FailOnTenantMismatch);
         Assert.IsEmpty(options.MultiTenantEntityTypes);
     }
 
@@ -277,9 +277,9 @@ public class TenantPluginTests
     }
 
     [TestMethod]
-    public async Task Patch_UpdateTenantOwnedEntity_WhenThrowOnTenantMismatchDisabled_Succeeds()
+    public async Task Patch_UpdateTenantOwnedEntity_WhenFailOnTenantMismatchDisabled_Succeeds()
     {
-        using var scope = CreateScope("tenant-a", options => options.ThrowOnTenantMismatch = false);
+        using var scope = CreateScope("tenant-a", options => options.FailOnTenantMismatch = false);
         var db = scope.ServiceProvider.GetRequiredService<TestDbContext>();
         var service = scope.ServiceProvider.GetRequiredService<IDataModelService<TestDbContext>>();
         var blogId = Guid.NewGuid();

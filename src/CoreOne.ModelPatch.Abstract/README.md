@@ -10,7 +10,7 @@ The abstractions package for [CoreOne.ModelPatch](https://www.nuget.org/packages
 dotnet add package CoreOne.ModelPatch.Abstract
 ```
 
-**Requirements:** net9.0 or net10.0
+**Requirements:** net9.0, net10.0, or net11.0
 
 ---
 
@@ -89,25 +89,23 @@ services.TryAddEnumerable(ServiceDescriptor.Scoped<IPrePatchPlugin, AuditPlugin>
 
 ### IKeyGenerator
 
-Implement this to provide custom primary key generation for your entities.
+Implement this to provide custom primary key generation for your key types.
 
 ```csharp
 // Use the strongly-typed generic form
-public class SequentialIdGenerator : IKeyGenerator<int>
+public class CustomGuidGenerator : IKeyGenerator<Guid>
 {
-    private static int _counter = 0;
+    public Guid Create() => Guid.CreateVersion7();
 
-    public int Create() => Interlocked.Increment(ref _counter);
-
-    public KeyModel CreateKey() => new KeyModel(Create());
+    public KeyModel CreateKey() => KeyModel.Create(Create());
 }
 ```
 
-Register per entity type in `ModelOptions`:
+Register per key type in `ModelOptions`:
 
 ```csharp
 services.Configure<ModelOptions>(o =>
-    o.KeyGenerators[typeof(MyEntity)] = new SequentialIdGenerator());
+    o.KeyGenerators[typeof(Guid)] = new CustomGuidGenerator());
 ```
 
 ---
@@ -123,7 +121,8 @@ Controls patching behavior. Configure via `services.Configure<ModelOptions>(...)
 | `RequireConcurrencyTokenForUpdates` | `bool` | `false` | Require a token to be present in update deltas |
 | `NameResolver` | `Func<Metadata, string>?` | `null` | Map entity properties to delta key names (e.g., JSON attribute names) |
 | `IgnoreFields` | `DataHashSet<Type, string>` | empty | Properties to skip during patching, per entity type |
-| `KeyGenerators` | `Data<Type, IKeyGenerator>` | empty | Per-type primary key generators |
+| `Comparer` | `Data<Type, IEqualityComparer>` | case-insensitive string + default object | Type-specific equality comparers |
+| `KeyGenerators` | `Data<Type, IKeyGenerator>` | empty | Per-key-type primary key generators |
 | `ExcludePlugins` | `HashSet<Type>` | empty | Plugin types to skip for this context |
 
 ---
@@ -140,8 +139,8 @@ if (result.ResultType == ResultType.Success)
     Console.WriteLine($"Created: {result.Created}");
     Console.WriteLine($"Updated: {result.Updated}");
 
-    // Retrieve a specific patched entity
-    var user = result.Get<User>();
+    // Retrieve processed entities of a given type
+    var user = result.Get<User>().FirstOrDefault();
 }
 ```
 
@@ -149,7 +148,7 @@ if (result.ResultType == ResultType.Success)
 
 ### PatchRestrictAttribute
 
-Apply to entity properties to control whether they may be included in a patch delta.
+Apply to entity properties to control whether they may be modified during update operations (`CrudType.Updated`).
 
 ```csharp
 public class User
@@ -157,11 +156,11 @@ public class User
     public Guid Id { get; set; }
     public string Name { get; set; }
 
-    // Cannot be changed via patch — silently dropped from delta
+    // Cannot be changed via update patch — silently dropped from delta
     [PatchRestrict(PatchRestrictionType.DenyUpdateSilently)]
     public DateTime CreatedAt { get; set; }
 
-    // If present in delta, the entire patch fails with a 400-like error
+    // If present in an update delta, the entire patch fails
     [PatchRestrict(PatchRestrictionType.DenyUpdateBadRequest)]
     public string Role { get; set; }
 }
@@ -169,8 +168,9 @@ public class User
 
 | Value | Behavior |
 |---|---|
-| `DenyUpdateSilently` | Property is removed from the delta; patch continues normally |
-| `DenyUpdateBadRequest` | Patch fails if this property appears in the delta |
+| `Default` | Process field normally |
+| `DenyUpdateSilently` | Property is removed from the update delta; patch continues normally |
+| `DenyUpdateBadRequest` | Update patch fails if this property appears in the delta |
 
 ---
 

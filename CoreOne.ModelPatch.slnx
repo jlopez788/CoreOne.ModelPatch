@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CoreOne.ModelPatch.Abstract/CoreOne.ModelPatch.Abstract.csproj" />
+    <Project Path="src/CoreOne.ModelPatch.Tenants/CoreOne.ModelPatch.Tenants.csproj" />
+    <Project Path="src/CoreOne.ModelPatch/CoreOne.ModelPatch.csproj" />
+  </Folder>
+  <Project Path="tests/CoreOne.ModelPatch.Test/CoreOne.ModelPatch.Test.csproj" />
+</Solution>

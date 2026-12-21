@@ -1,15 +1,16 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
 	<PropertyGroup>
-        <TargetFrameworks>net10.0;net9.0</TargetFrameworks>
+        <TargetFrameworks>net11.0;net10.0;net9.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<LangVersion>latest</LangVersion>
-		<Version>1.5.2</Version>
+		<Version>1.6.0</Version>
 		<Title>CoreOne.ModelPatch</Title>
 		<Authors>Juan Lopez</Authors>
 		<Company>Juan Lopez</Company>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
+		<PackageIcon>CoreOne.ModelPatch.jpeg</PackageIcon>
 		<PackageProjectUrl>https://github.com/jlopez788/CoreOne.ModelPatch</PackageProjectUrl>
 		<PackageId>CoreOne.ModelPatch</PackageId>
 		<Product>CoreOne.ModelPatch</Product>
@@ -30,6 +31,10 @@
 			<Pack>True</Pack>
 			<PackagePath>\</PackagePath>
 		</None>
+		<None Include="CoreOne.ModelPatch.jpeg">
+			<Pack>True</Pack>
+			<PackagePath>\</PackagePath>
+		</None>
 	</ItemGroup>
 
 	<ItemGroup Condition="'$(TargetFramework)' == 'net9.0'">
@@ -40,8 +45,12 @@
 		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.5" />
 	</ItemGroup>
 
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+		<PackageReference Include="Microsoft.EntityFrameworkCore" Version="11.0.1" />
+	</ItemGroup>
+
 	<ItemGroup>
-		<PackageReference Include="CoreOne" Version="1.4.0.6" />
+		<PackageReference Include="CoreOne" Version="1.8.2" />
 	</ItemGroup>
 
 	<ItemGroup>

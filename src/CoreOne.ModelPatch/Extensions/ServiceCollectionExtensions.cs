@@ -28,6 +28,7 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<PatchPluginProvider>();
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IPrePatchPlugin, StrictPropertyValidationPlugin>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IPrePatchPlugin, ConcurrencyTokenValidationPlugin>());
+        services.TryAddEnumerable(ServiceDescriptor.Scoped<IPrePatchPlugin, ModelAttributeValidationPlugin>());
         services.TryAddEnumerable(ServiceDescriptor.Scoped<IPostPatchPlugin, ModelStateValidationPlugin>());
         return services;
     }

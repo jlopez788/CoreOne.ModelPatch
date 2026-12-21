@@ -4,6 +4,7 @@ using CoreOne.ModelPatch.Tenants.Plugins;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace CoreOne.ModelPatch.Tenants;
 
@@ -33,17 +34,16 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddTenantSupport<TTenantProvider>(this IServiceCollection services, Action<TenantPluginOptions>? configure = null)
         where TTenantProvider : class, ITenantProvider
     {
-        // Register tenant options
-        services.AddSingleton(sp => {
-            var options = new TenantPluginOptions();
-            configure?.Invoke(options);
-            return options;
-        });
+        // Register tenant options via Microsoft Options pattern while preserving direct singleton injection
+        services.AddOptions<TenantPluginOptions>();
+        if (configure is not null)
+            services.Configure(configure);
+        services.TryAddSingleton(sp => sp.GetRequiredService<IOptions<TenantPluginOptions>>().Value);
 
         // Register tenant provider
         services.TryAddScoped<ITenantProvider, TTenantProvider>();
 
-        // For HttpContextTenantProvider, also register HttpContextAccessor and TenantProviderOptions if needed
+        // For HttpContextTenantProvider, also register HttpContextAccessor
         if (typeof(TTenantProvider) == typeof(HttpContextTenantProvider))
         {
             services.TryAddSingleton<IHttpContextAccessor, HttpContextAccessor>();

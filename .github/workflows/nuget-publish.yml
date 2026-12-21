@@ -9,7 +9,25 @@ on:
       - '.github/workflows/nuget-publish.yml'
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            9.0.x
+            10.0.x
+            11.0.x
+
+      - name: Run unit tests
+        run: dotnet test CoreOne.ModelPatch.slnx --configuration Release
+
   publish:
+    needs: test
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -23,7 +41,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
@@ -31,6 +49,7 @@ jobs:
           dotnet-version: |
             9.0.x
             10.0.x
+            11.0.x
 
       - name: Get project version
         id: get_version

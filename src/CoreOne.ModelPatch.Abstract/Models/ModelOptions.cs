@@ -10,13 +10,13 @@ public class ModelOptions
     /// <summary>
     /// Type-specific comparers for determining property value equality
     /// </summary>
-    public Data<Type, IEqualityComparer> Comparer { get; } = [];
+    public Data<Type, IEqualityComparer> Comparer { get; }
     /// <summary>
     /// Properties to exclude from patch operations, organized by entity type
     /// </summary>
     public DataHashSet<Type, string> IgnoreFields { get; }
     /// <summary>
-    /// Per-type key generators. Checked before <see cref="KeyGenerator"/> when resolving a generator for a specific key type.
+    /// Per-type key generators. Checked before DI <see cref="IKeyGenerator{TKey}"/> registrations when resolving a generator for a specific key type.
     /// </summary>
     public Data<Type, IKeyGenerator> KeyGenerators { get; } = [];
     /// <summary>
@@ -51,7 +51,7 @@ public class ModelOptions
         Comparer = new Data<Type, IEqualityComparer>() {
             DefaultKey = Types.Object,
             [Types.String] = StringComparer.OrdinalIgnoreCase,
-            [Types.Object] = ReferenceEqualityComparer.Default
+            [Types.Object] = EqualityComparer<object>.Default
         };
     }
 }

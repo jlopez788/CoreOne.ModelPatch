@@ -8,7 +8,7 @@ Optional multi-tenancy plugin for [CoreOne.ModelPatch](https://www.nuget.org/pac
 dotnet add package CoreOne.ModelPatch.Tenants
 ```
 
-**Requirements:** net9.0 or net10.0, CoreOne.ModelPatch registered in DI
+**Requirements:** net9.0, net10.0, or net11.0, CoreOne.ModelPatch registered in DI
 
 ---
 
@@ -51,8 +51,8 @@ services.AddModelPatch();          // Register the core patch service first
 services.AddTenantSupport(options =>
 {
     // Choose how the tenant ID is extracted from the incoming HTTP request
-    options.TenatAccessor = new UserClaimTenantAccessor("tenant_id");
-    options.ThrowOnTenantMismatch = true; // Throw when a cross-tenant write is attempted
+    options.TenantAccessor = new UserClaimTenantAccessor("tenant_id");
+    options.FailOnTenantMismatch = true; // Fail the patch when a cross-tenant write is attempted
 });
 ```
 
@@ -73,12 +73,12 @@ public class InvoiceService(IDataModelService<AppDbContext> patchService)
 
 ## Tenant Accessor Options
 
-The `TenatAccessor` property on `TenantPluginOptions` controls how the tenant ID is extracted from the incoming HTTP request. Choose the strategy that matches your architecture:
+The `TenantAccessor` property on `TenantPluginOptions` controls how the tenant ID is extracted from the incoming HTTP request. Choose the strategy that matches your architecture:
 
 ### User Claim (most common for JWT)
 
 ```csharp
-options.TenatAccessor = new UserClaimTenantAccessor("tenant_id");
+options.TenantAccessor = new UserClaimTenantAccessor("tenant_id");
 ```
 
 Reads the tenant ID from the authenticated user's claims. The argument is the claim type name.
@@ -88,7 +88,7 @@ Reads the tenant ID from the authenticated user's claims. The argument is the cl
 ### HTTP Header
 
 ```csharp
-options.TenatAccessor = new AuthorizationHeaderTenantAccessor("X-Tenant-Id");
+options.TenantAccessor = new HeaderTenantAccessor("X-Tenant-Id");
 ```
 
 Reads the tenant ID from a request header. Useful for service-to-service calls.
@@ -98,7 +98,7 @@ Reads the tenant ID from a request header. Useful for service-to-service calls.
 ### Route Parameter
 
 ```csharp
-options.TenatAccessor = new RouteParameterTenantAccessor("tenantId");
+options.TenantAccessor = new RouteParameterTenantAccessor("tenantId");
 ```
 
 Reads the tenant ID from a URL route segment, e.g. `/api/{tenantId}/invoices`.
@@ -122,7 +122,7 @@ public class MyTenantProvider(IHttpContextAccessor http) : ITenantProvider
 // Register with the generic overload
 services.AddTenantSupport<MyTenantProvider>(options =>
 {
-    options.ThrowOnTenantMismatch = true;
+    options.FailOnTenantMismatch = true;
 });
 ```
 
@@ -132,9 +132,9 @@ services.AddTenantSupport<MyTenantProvider>(options =>
 
 | Property | Type | Default | Description |
 |---|---|---|---|
-| `TenatAccessor` | `HttpContexTenatAccessor?` | `null` | Strategy for extracting tenant ID from `HttpContext` |
-| `ThrowOnTenantMismatch` | `bool` | `true` | Throw when the incoming tenant key doesn't match the current tenant |
-| `MultiTenantEntityTypes` | `HashSet<Type>` | empty | Restrict tenant enforcement to specific entity types (empty = all `[TenantOwned]` types) |
+| `TenantAccessor` | `HttpContextTenantAccessor?` | `null` | Strategy for extracting tenant ID from `HttpContext` |
+| `FailOnTenantMismatch` | `bool` | `true` | Fail the patch when the incoming or existing tenant key doesn't match the current tenant (when `false`, logs a warning instead) |
+| `MultiTenantEntityTypes` | `HashSet<Type>` | empty | Additional entity types to enforce multi-tenancy on, in addition to entities decorated with `[TenantOwned]` |
 
 ---
 

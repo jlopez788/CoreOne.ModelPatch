@@ -1,10 +1,6 @@
-using Microsoft.AspNetCore.Http;
-
 namespace CoreOne.ModelPatch.Tenants.Services;
 
-public abstract class HttpContexTenatAccessor
+[Obsolete("Use HttpContextTenantAccessor instead.")]
+public abstract class HttpContexTenatAccessor : HttpContextTenantAccessor
 {
-    public object? GetTenantKey(HttpContext context) => OnGetTenantKey(context);
-
-    protected abstract object? OnGetTenantKey(HttpContext context);
 }

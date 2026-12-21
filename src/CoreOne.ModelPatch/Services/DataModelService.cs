@@ -1,7 +1,6 @@
 ﻿using CoreOne.Threading.Tasks;
 using CoreOne.ModelPatch.Plugins;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using System.Collections.Concurrent;
@@ -52,12 +51,13 @@ public class DataModelService<TContext> : BaseService, IDataModelService<TContex
             var logger = services.GetRequiredService<ILogger<PatchPluginProvider>>();
             var prePatch = new IPrePatchPlugin[] {
                 new StrictPropertyValidationPlugin(options),
-                new ConcurrencyTokenValidationPlugin(options)
+                new ConcurrencyTokenValidationPlugin(options),
+                new ModelAttributeValidationPlugin(options)
             };
             var postPatch = new IPostPatchPlugin[] {
                 new ModelStateValidationPlugin(services)
             };
-            provider = new PatchPluginProvider(prePatch, postPatch, logger);
+            provider = new PatchPluginProvider(prePatch, postPatch, options, logger);
         }
         _pluginProvider = provider;
         var sets = dbsets.Where(p => p.FPType.IsGenericType && p.FPType.GetGenericTypeDefinition() == SetType);
@@ -73,7 +73,7 @@ public class DataModelService<TContext> : BaseService, IDataModelService<TContex
     /// <returns>Collection of all entities created or updated during the operation</returns>
     public Task<PatchResult> Patch<T>(Delta<T> delta, CancellationToken cancellationToken = default) where T : class, new()
     {
-        return ProcessPatch(() => ProcessUnknownModel(typeof(T), delta, new(), cancellationToken), cancellationToken);
+        return ProcessPatch(ct => ProcessUnknownModel(new ModelPatchRequest(typeof(T), delta, new()), ct), cancellationToken);
     }
 
     /// <summary>
@@ -86,10 +86,12 @@ public class DataModelService<TContext> : BaseService, IDataModelService<TContex
     public Task<PatchResult> Patch<T>(DeltaCollection<T> items, CancellationToken cancellationToken = default) where T : class, new()
     {
         var type = typeof(T);
-        var updated = new ProcessedModelCollection();
-        IResult<ProcessedModelCollection> result = new Result<ProcessedModelCollection>();
-        return ProcessPatch(() => items.AggregateResultAsync(result, (next, item) => ProcessUnknownModel(type, item, new(), cancellationToken)
-            .SelectAsync(p => updated.AddRange(p))), cancellationToken);
+        return ProcessPatch(ct => {
+            var updated = new ProcessedModelCollection();
+            IResult<ProcessedModelCollection> result = new Result<ProcessedModelCollection>(updated);
+            return items.AggregateResultAsync(result, (_, item) => ProcessUnknownModel(new ModelPatchRequest(type, item, new()), ct)
+                .SelectAsync(p => updated.AddRange(p)));
+        }, cancellationToken);
     }
 
     /// <summary>
@@ -100,11 +102,13 @@ public class DataModelService<TContext> : BaseService, IDataModelService<TContex
     /// <returns>Collection of all entities created or updated during the operation</returns>
     public Task<PatchResult> PatchCollection(IEnumerable<object?> items, CancellationToken cancellationToken = default)
     {
-        var models = new ProcessedModelCollection();
-        IResult<ProcessedModelCollection> result = new Result<ProcessedModelCollection>();
-        return ProcessPatch(() => items.ExcludeNulls()
-            .AggregateResultAsync(result, (next, item) => ProcessUnknownModel(item.GetType(), ToDelta(item), new(), cancellationToken)
-                .SelectAsync(p => models.AddRange(p))), cancellationToken);
+        var materialized = items.ExcludeNulls().ToList();
+        return ProcessPatch(ct => {
+            var models = new ProcessedModelCollection();
+            IResult<ProcessedModelCollection> result = new Result<ProcessedModelCollection>(models);
+            return materialized.AggregateResultAsync(result, (_, item) => ProcessUnknownModel(new ModelPatchRequest(item.GetType(), ToDelta(item), new()), ct)
+                .SelectAsync(p => models.AddRange(p)));
+        }, cancellationToken);
 
         static Delta ToDelta(object instance)
         {
@@ -112,11 +116,16 @@ public class DataModelService<TContext> : BaseService, IDataModelService<TContex
         }
     }
 
-    protected async Task<PatchResult<T>> Process<T>(Func<Task<IResult<T>>> callback, CancellationToken cancellationToken = default)
+    protected Task<PatchResult<T>> Process<T>(Func<Task<IResult<T>>> callback, CancellationToken cancellationToken = default)
+    {
+        return Process(_ => callback(), cancellationToken);
+    }
+
+    protected async Task<PatchResult<T>> Process<T>(Func<CancellationToken, Task<IResult<T>>> callback, CancellationToken cancellationToken = default)
     {
         var strategy = Context.Database.CreateExecutionStrategy();
         return await strategy.ExecuteAsync(callback, async (db, state, ct) => {
-            await using var transaction = await Context.BeginTransaction(cancellationToken).ConfigureAwait(false);
+            await using var transaction = await Context.BeginTransaction(ct).ConfigureAwait(false);
             if (!transaction.Success)
             {
                 LogResult(transaction, "Failed processing patch");
@@ -125,21 +134,27 @@ public class DataModelService<TContext> : BaseService, IDataModelService<TContex
 
             try
             {
-                var result = await callback().ConfigureAwait(false);
+                var result = await state(ct).ConfigureAwait(false);
                 if (!result.Success)
                 {
-                    await transaction.Rollback().ConfigureAwait(false);
+                    await transaction.Rollback(ct).ConfigureAwait(false);
                     LogResult(result, "Failed processing patch");
                     return new PatchResult<T>(result);
                 }
 
-                var rows = await Context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-                await transaction.Commit().ConfigureAwait(false);
+                var rows = await Context.SaveChangesAsync(ct).ConfigureAwait(false);
+                var commitResult = await transaction.Commit(ct).ConfigureAwait(false);
+                if (!commitResult.Success)
+                {
+                    LogResult(commitResult, "Failed committing patch transaction");
+                    return new PatchResult<T>(commitResult);
+                }
+
                 return new PatchResult<T>(result, rows);
             }
             catch (Exception ex)
             {
-                await transaction.Rollback().ConfigureAwait(false);
+                await transaction.Rollback(ct).ConfigureAwait(false);
                 Logger?.LogEntryX(ex, "Unable to save transaction");
                 var result = Result.FromException<T>(ex);
                 LogResult(result, "Failed processing patch");
@@ -154,33 +169,40 @@ public class DataModelService<TContext> : BaseService, IDataModelService<TContex
         return MetaType.GetInvokeMethod(method);
     });
 
-    private (NamedKey key, T model) PatchModel<T>(ModelContext context, T model, Delta delta, NamedKey parentKey, bool isnew) where T : notnull
+    private (NamedKey key, T model) PatchModel<T>(PatchModelRequest<T> request) where T : notnull
     {
+        var (context, model, delta, parentKey, isnew) = request;
         var modelKey = new NamedKey();
         var icore = typeof(ICoreId<,>);
+        var primaryKeyNames = context.Keys
+            .SelectMany(p => p.Where(k => k.IsPrimaryKey).Select(k => k.Name))
+            .ToHashSet(MStringComparer.OrdinalIgnoreCase);
         var ignore = new HashSet<string>(Options.IgnoreFields.Get(context.Type) ?? [], MStringComparer.OrdinalIgnoreCase);
         ignore.AddRange(context.ConcurrencyTokens.Select(p => p.Name));
-        ignore.AddRange(context.Keys
-            .SelectMany(p => p.Where(k => k.IsPrimaryKey)
-                .Select(k => k.Name)
-                .ToHashSet(MStringComparer.OrdinalIgnoreCase)));
-        context.Properties.Where(p => !ignore.Contains(p.Key) && (p.Value.FPType.IsEnum || p.Value.FPType.IsPrimitive() || p.Value.FPType.Implements(icore)))
+        ignore.AddRange(primaryKeyNames);
+
+        context.Properties.Where(p => !ignore.Contains(p.Key) && IsPatchableProperty(p.Value.FPType))
             .Select(p => p.Value)
             .Each(ProcessProperty);
-        context.GetPrimaryKeys()
-            .SelectMany(p => p)
-            .Where(p => p.FPType == Types.Guid || p.FPType == Types.NGuid || p.FPType.Implements(icore))
+        primaryKeyNames
+            .Select(name => context.Properties.Get(name))
+            .Where(meta => meta != Metadata.Empty)
             .Each(CheckPrimaryKeys);
 
         return (modelKey, model);
 
+        bool IsPatchableProperty(Type propertyType)
+        {
+            var underlying = Nullable.GetUnderlyingType(propertyType) ?? propertyType;
+            return underlying.IsEnum || propertyType.IsPrimitive() || underlying.Implements(icore);
+        }
         void ProcessProperty(Metadata metadata)
         {
             var comparer = Options.Comparer.Get(metadata.FPType);
-            var name = Options.GetPreferredName(metadata);
-            if (delta.TryGetValue(name, out var value))
+            var match = Options.ResolveDeltaField(new DeltaFieldLookup(delta, metadata));
+            if (match.Found)
             {
-                var nextValue = Types.Parse(metadata.FPType, value);
+                var nextValue = Types.Parse(metadata.FPType, match.Value);
                 if (nextValue.Success && comparer?.Equals(nextValue.Model, metadata.GetValue(model)) != true)
                     metadata.SetValue(model, nextValue.Model);
             }
@@ -194,45 +216,80 @@ public class DataModelService<TContext> : BaseService, IDataModelService<TContex
         void CheckPrimaryKeys(Metadata metadata)
         {
             var key = metadata.GetValue(model);
-            if (isnew || key is null || (key is Guid pkey && pkey == Guid.Empty))
+            var resolvedType = Nullable.GetUnderlyingType(metadata.FPType) ?? metadata.FPType;
+            var isGuidOrCoreId = resolvedType == Types.Guid || resolvedType.Implements(icore);
+            var isEmptyKey = key is null
+                || (key is Guid pkey && pkey == Guid.Empty)
+                || (metadata.FPType.IsValueType && Equals(key, metadata.FPType.GetDefault()));
+
+            var isLinkedFromParent = false;
+            if (context.Link is not null && metadata.Name.Matches(context.Link.ChildProperty) && context.Link.ParentProperties.Any(p => parentKey.ContainsKey(p.Name)))
             {
-                if (delta.TryGetValue(metadata.Name, out key))
-                {
-                    var parsed = Types.Parse(metadata.FPType, key);
-                    key = parsed.Success ? parsed.Model : Options.GetKeyGenerator(_services, metadata.FPType).CreateKey().Model;
-                }
-                else
-                    key = Options.GetKeyGenerator(_services, metadata.FPType).CreateKey().Model;
-                modelKey.Set(metadata.Name, key);
-                metadata.SetValue(model, key);
-            }
-            else if (!ignore.Contains(metadata.Name) && delta.TryGetValue(metadata.Name, out var value))
-            {
-                var comparer = Options.Comparer.Get(metadata.FPType);
-                var nextValue = Types.Parse(metadata.FPType, value);
-                if (nextValue.Success && comparer?.Equals(nextValue.Model, metadata.GetValue(model)) != true)
-                {
-                    key = nextValue.Model;
-                    metadata.SetValue(model, nextValue.Model);
-                }
+                context.Link.ParentProperties
+                    .Where(p => parentKey.ContainsKey(p.Name))
+                    .Each(parent => {
+                        key = parentKey[parent.Name];
+                        metadata.SetValue(model, key);
+                        isLinkedFromParent = true;
+                    });
             }
 
-            modelKey.Set(metadata.Name, key);
+            if (!isLinkedFromParent && (isnew || isEmptyKey))
+            {
+                var match = Options.ResolveDeltaField(new DeltaFieldLookup(delta, metadata));
+                if (match.Found)
+                {
+                    var parsed = Types.Parse(metadata.FPType, match.Value);
+                    var isParsedValid = parsed.Success
+                        && parsed.Model is not null
+                        && !(parsed.Model is Guid g && g == Guid.Empty)
+                        && !(resolvedType.Implements(icore) && Equals(parsed.Model, resolvedType.GetDefault()));
+                    if (isParsedValid)
+                    {
+                        key = parsed.Model;
+                    }
+                    else
+                    {
+                        key = TryGenerateKey(metadata.FPType, isGuidOrCoreId) ?? key;
+                    }
+                }
+                else if (isEmptyKey)
+                {
+                    key = TryGenerateKey(metadata.FPType, isGuidOrCoreId) ?? key;
+                }
+
+                if (key is not null)
+                    metadata.SetValue(model, key);
+            }
+
+            if (key is not null)
+                modelKey.Set(metadata.Name, key);
+        }
+        object? TryGenerateKey(Type keyType, bool required)
+        {
+            var generator = Options.TryGetKeyGenerator(new KeyGeneratorLookup(_services, keyType));
+            if (generator is not null)
+                return generator.CreateKey().Model;
+
+            return required
+                ? throw new InvalidOperationException($"Key generator is not currently registered for type {keyType.Name}")
+                : null;
         }
     }
 
-    private Task<IResult<ProcessedModelCollection>> ProcessChildrenModels(ModelContext context, Delta delta, NamedKey parentKey, CancellationToken cancellationToken)
+    private Task<IResult<ProcessedModelCollection>> ProcessChildrenModels(ChildrenProcessRequest request, CancellationToken cancellationToken)
     {
         var models = new ProcessedModelCollection();
         IResult<ProcessedModelCollection> result = new Result<ProcessedModelCollection>(models);
-        return context.GetChildren(Options, delta)
-                .AggregateAsync(result, (_, child) =>
-                  child.Value.AggregateResultAsync(_, async (__, inner) => await ProcessUnknownModel(child.Key, inner, parentKey, cancellationToken)
+        return request.Context.GetChildren(Options, request.Delta)
+                .AggregateResultAsync(result, (_, child) =>
+                  child.Value.AggregateResultAsync(_, async (__, inner) => await ProcessUnknownModel(new ModelPatchRequest(child.Key, inner, request.ParentKey), cancellationToken)
                     .SelectAsync(p => models.AddRange(p))));
     }
 
-    private async Task<IResult<ProcessedModelCollection>> ProcessModel<T>(ModelContext context, Delta delta, NamedKey parentKey, CancellationToken cancellationToken) where T : class, new()
+    private async Task<IResult<ProcessedModelCollection>> ProcessModel<T>(ModelPatchRequest request, CancellationToken cancellationToken) where T : class, new()
     {
+        var (context, delta, parentKey) = request;
         var type = typeof(T);
         var set = (DbSet<T>?)Sets.Get(type);
         return set is not null ?
@@ -242,23 +299,25 @@ public class DataModelService<TContext> : BaseService, IDataModelService<TContex
 
         async Task<IResult<ProcessedModelCollection>> ProcessExpression(Expression<Func<T, bool>> expression)
         {
-            var localSource = set.Local.AsQueryable().FirstOrDefault(expression);
-            var entry = localSource is not null ? Context.Entry(localSource) : null;
-            var source = await set.FirstOrDefaultAsync(expression, cancellationToken).ConfigureAwait(false);
-            var isnew = source is null;
-            if (localSource is not null && source is null)
-            { // We matched with a model not yet sent to db but somehow is dup?
-                return new Result<ProcessedModelCollection>([new ModelState(localSource, CrudType.Read)]);
+            T? localSource = null;
+            T? source = null;
+            if (expression.Body is not ConstantExpression { Value: false })
+            {
+                localSource = set.Local.AsQueryable().FirstOrDefault(expression);
+                source = await set.FirstOrDefaultAsync(expression, cancellationToken).ConfigureAwait(false);
             }
+            var isLocalOnly = localSource is not null && source is null;
+            var existing = source ?? localSource;
+            var isnew = existing is null;
 
             // Execute pre-patch plugins
-            var processContext = new ModelProcessContext(type, delta, source ?? new(), isnew ? CrudType.Created : CrudType.Updated);
+            var processContext = new ModelProcessContext(context, delta, existing ?? new(), isnew ? CrudType.Created : CrudType.Updated);
             var prePatchResult = await _pluginProvider.ExecutePrePatchPluginsAsync(processContext, cancellationToken).ConfigureAwait(false);
             if (!prePatchResult.Success)
                 return Result.Fail<ProcessedModelCollection>(prePatchResult.Message);
 
             var models = new ProcessedModelCollection();
-            var (key, model) = PatchModel(context, processContext.Model, processContext.Delta, parentKey, isnew);
+            var (key, model) = PatchModel(new PatchModelRequest<object>(context, processContext.Model, processContext.Delta, parentKey, isnew));
 
             // Execute post-patch plugins
             var postPatchResult = await _pluginProvider.ExecutePostPatchPluginsAsync(processContext, cancellationToken).ConfigureAwait(false);
@@ -266,36 +325,39 @@ public class DataModelService<TContext> : BaseService, IDataModelService<TContex
                 return Result.Fail<ProcessedModelCollection>(postPatchResult.Message);
 
             models.Add(new ModelState(model, processContext.State));
-            var callback = isnew ? set.Add : new Func<T, EntityEntry<T>>(set.Update);
-            callback.Invoke((T)model);
-            var next = await ProcessChildrenModels(processContext.Context, processContext.Delta, key, cancellationToken);
+            if (isnew)
+            {
+                set.Add((T)model);
+            }
+            else if (!isLocalOnly && Context.Entry(model).State == EntityState.Detached)
+            {
+                set.Update((T)model);
+            }
+
+            var next = await ProcessChildrenModels(new ChildrenProcessRequest(processContext.Context, processContext.Delta, key), cancellationToken).ConfigureAwait(false);
             return next.Select(p => models.AddRange(p));
         }
     }
 
-    private async Task<PatchResult> ProcessPatch(Func<Task<IResult<ProcessedModelCollection>>> callback, CancellationToken cancellationToken = default)
+    private async Task<PatchResult> ProcessPatch(Func<CancellationToken, Task<IResult<ProcessedModelCollection>>> callback, CancellationToken cancellationToken = default)
     {
         var result = await Process(callback, cancellationToken).ConfigureAwait(false);
         return new PatchResult(result, result.Rows);
     }
 
-    private async Task<IResult<ProcessedModelCollection>> ProcessUnknownModel(ModelContext context, Delta delta, NamedKey parentKey, CancellationToken cancellationToken = default)
+    private async Task<IResult<ProcessedModelCollection>> ProcessUnknownModel(ModelPatchRequest request, CancellationToken cancellationToken = default)
     {
-        if (!Sets.ContainsKey(context.Type))
-            return Result.Fail<ProcessedModelCollection>($"{ContextType} does not contain DbSet of type {context}");
+        if (!Sets.ContainsKey(request.Context.Type))
+            return Result.Fail<ProcessedModelCollection>($"{ContextType} does not contain DbSet of type {request.Context}");
         if (cancellationToken.IsCancellationRequested)
             return Result.Fail<ProcessedModelCollection>("Token has been cancelled");
 
-        var callback = GetProcessModelInvoke(context.Type);
-        try
-        {
-            var oresult = await callback.InvokeAsync(this, [context, delta, parentKey, cancellationToken]);
-            return oresult is IResult<ProcessedModelCollection> result ? result : Result.Fail<ProcessedModelCollection>($"Unknown errors");
-        }
-        catch (Exception ex)
-        {
-            Logger.LogEntryX(ex, $"Processing unknown model: {context.Type}");
-            throw;
-        }
+        var callback = GetProcessModelInvoke(request.Context.Type);
+        var oresult = await callback.InvokeAsync(this, [request, cancellationToken]);
+        return oresult is IResult<ProcessedModelCollection> result ? result : Result.Fail<ProcessedModelCollection>("Unknown errors");
     }
+
+    private sealed record ChildrenProcessRequest(ModelContext Context, Delta Delta, NamedKey ParentKey);
+    private sealed record ModelPatchRequest(ModelContext Context, Delta Delta, NamedKey ParentKey);
+    private sealed record PatchModelRequest<T>(ModelContext Context, T Model, Delta Delta, NamedKey ParentKey, bool IsNew) where T : notnull;
 }

@@ -1,6 +1,5 @@
-﻿namespace CoreOne.ModelPatch.Abstract.Models;
+namespace CoreOne.ModelPatch.Abstract.Models;
 
-[Flags]
 public enum PatchRestrictionType
 {
     /// <summary>

@@ -49,22 +49,22 @@ public class ModelContext
         Type = type;
         Name = type.FullName!;
         Link = link;
-        Code = (Type, Link).GetHashCode();
+        Code = Type.GetHashCode();
         Properties = properties.ToDictionary();
         ConcurrencyTokens = [.. properties.Where(p => p.GetCustomAttribute<TimestampAttribute>() is not null || p.GetCustomAttribute<ConcurrencyCheckAttribute>() is not null)];
         var pKey = properties.Where(p => p.GetCustomAttribute<KeyAttribute>() is not null)
             .Select(p => new ModelKey(p.Name, true))
             .ToList();
+        if (pKey.Count == 0)
+        {
+            pKey = [.. properties.Where(p => p.Name.MatchesAny("Id", "Key", classId, classKey))
+                .Select(p => new ModelKey(p.Name, true))];
+        }
         var uniqueNames = type.GetCustomAttributes<IndexAttribute>()
              .Where(p => p.IsUnique)
-             .Select(p => p.PropertyNames.Select(n => new ModelKey(n, false)).ToList());
-        Keys = [pKey, .. uniqueNames];
-        if (Keys.Count == 0)
-        {
-            Keys.AddRange(properties.Where(p => p.Name.MatchesAny("Id", "Key", classId, classKey))
-                .Select(p => new ModelKey(p.Name, true))
-                .ToList());
-        }
+             .Select(p => p.PropertyNames.Select(n => new ModelKey(n, false)).ToList())
+             .Where(p => p.Count > 0);
+        Keys = pKey.Count > 0 ? [pKey, .. uniqueNames] : [.. uniqueNames];
         IsValid = Keys.Count > 0;
     }
 
@@ -79,7 +79,7 @@ public class ModelContext
     /// </summary>
     /// <param name="obj"></param>
     /// <returns></returns>
-    public override bool Equals(object? obj) => obj is ModelContext other && (ReferenceEqualityComparer.Default.Equals(this, obj) || Type == other.Type);
+    public override bool Equals(object? obj) => obj is ModelContext other && (ReferenceEquals(this, obj) || Type == other.Type);
 
     /// <summary>
     /// <inheritdoc/>

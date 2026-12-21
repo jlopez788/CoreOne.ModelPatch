@@ -1,0 +1,49 @@
+<Project>
+
+    <PropertyGroup>
+        <!-- Consumers can opt out of skill provisioning by setting <CoreOneModelPatchInstallAgentSkills>false</CoreOneModelPatchInstallAgentSkills> -->
+        <CoreOneModelPatchInstallAgentSkills Condition="'$(CoreOneModelPatchInstallAgentSkills)' == ''">true</CoreOneModelPatchInstallAgentSkills>
+
+        <!-- Resolve solution/repo root reliably even when $(SolutionDir) is empty or *Undefined* (e.g., dotnet build/restore on a single csproj) -->
+        <_CoreOneModelPatchParent1>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/..'))</_CoreOneModelPatchParent1>
+        <_CoreOneModelPatchParent2>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../..'))</_CoreOneModelPatchParent2>
+        <_CoreOneModelPatchParent3>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../../..'))</_CoreOneModelPatchParent3>
+
+        <_CoreOneModelPatchRepoRoot Condition="'$(SolutionDir)' != '' and '$(SolutionDir)' != '*Undefined*'">$(SolutionDir)</_CoreOneModelPatchRepoRoot>
+        <_CoreOneModelPatchRepoRoot Condition="'$(_CoreOneModelPatchRepoRoot)' == '' and $([System.IO.Directory]::GetFiles('$(MSBuildProjectDirectory)', '*.sln*').Length) &gt; 0">$(MSBuildProjectDirectory)</_CoreOneModelPatchRepoRoot>
+        <_CoreOneModelPatchRepoRoot Condition="'$(_CoreOneModelPatchRepoRoot)' == '' and Exists('$(_CoreOneModelPatchParent1)') and $([System.IO.Directory]::GetFiles('$(_CoreOneModelPatchParent1)', '*.sln*').Length) &gt; 0">$(_CoreOneModelPatchParent1)</_CoreOneModelPatchRepoRoot>
+        <_CoreOneModelPatchRepoRoot Condition="'$(_CoreOneModelPatchRepoRoot)' == '' and Exists('$(_CoreOneModelPatchParent2)') and $([System.IO.Directory]::GetFiles('$(_CoreOneModelPatchParent2)', '*.sln*').Length) &gt; 0">$(_CoreOneModelPatchParent2)</_CoreOneModelPatchRepoRoot>
+        <_CoreOneModelPatchRepoRoot Condition="'$(_CoreOneModelPatchRepoRoot)' == '' and Exists('$(_CoreOneModelPatchParent3)') and $([System.IO.Directory]::GetFiles('$(_CoreOneModelPatchParent3)', '*.sln*').Length) &gt; 0">$(_CoreOneModelPatchParent3)</_CoreOneModelPatchRepoRoot>
+        <_CoreOneModelPatchRepoRoot Condition="'$(_CoreOneModelPatchRepoRoot)' == ''">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'Directory.Packages.props'))</_CoreOneModelPatchRepoRoot>
+        <_CoreOneModelPatchRepoRoot Condition="'$(_CoreOneModelPatchRepoRoot)' == ''">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'Directory.Build.props'))</_CoreOneModelPatchRepoRoot>
+        <_CoreOneModelPatchRepoRoot Condition="'$(_CoreOneModelPatchRepoRoot)' == ''">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', '.gitignore'))</_CoreOneModelPatchRepoRoot>
+        <_CoreOneModelPatchRepoRoot Condition="'$(_CoreOneModelPatchRepoRoot)' == ''">$(MSBuildProjectDirectory)</_CoreOneModelPatchRepoRoot>
+        <_CoreOneModelPatchRepoRoot>$(_CoreOneModelPatchRepoRoot.TrimEnd('\').TrimEnd('/'))</_CoreOneModelPatchRepoRoot>
+        <_CoreOneModelPatchProjectDir>$(MSBuildProjectDirectory.TrimEnd('\').TrimEnd('/'))</_CoreOneModelPatchProjectDir>
+    </PropertyGroup>
+
+    <Target Name="CoreOneModelPatchProvisionAgentSkills"
+            BeforeTargets="BeforeBuild;Restore;ResolvePackageAssets"
+            Condition="'$(CoreOneModelPatchInstallAgentSkills)' == 'true'">
+        <ItemGroup>
+            <_CoreOneModelPatchSkillFiles Include="$(MSBuildThisFileDirectory)..\skills\**\*" />
+        </ItemGroup>
+        <Copy SourceFiles="@(_CoreOneModelPatchSkillFiles)"
+              DestinationFiles="@(_CoreOneModelPatchSkillFiles->'$(_CoreOneModelPatchRepoRoot)\.github\skills\%(RecursiveDir)%(Filename)%(Extension)')"
+              SkipUnchangedFiles="true"
+              Retries="3"
+              RetryDelayMilliseconds="100"
+              ContinueOnError="true" />
+        <!-- Clean up any duplicate project-level skill folder when a solution/repo root above the project is used -->
+        <RemoveDir Directories="$(_CoreOneModelPatchProjectDir)\.github\skills\coreone-modelpatch"
+                   Condition="'$(_CoreOneModelPatchRepoRoot)' != '$(_CoreOneModelPatchProjectDir)' and Exists('$(_CoreOneModelPatchProjectDir)\.github\skills\coreone-modelpatch')"
+                   ContinueOnError="true" />
+        <RemoveDir Directories="$(_CoreOneModelPatchProjectDir)\.github\skills"
+                   Condition="'$(_CoreOneModelPatchRepoRoot)' != '$(_CoreOneModelPatchProjectDir)' and Exists('$(_CoreOneModelPatchProjectDir)\.github\skills') and $([System.IO.Directory]::GetFiles('$(_CoreOneModelPatchProjectDir)\.github\skills').Length) == 0 and $([System.IO.Directory]::GetDirectories('$(_CoreOneModelPatchProjectDir)\.github\skills').Length) == 0"
+                   ContinueOnError="true" />
+        <RemoveDir Directories="$(_CoreOneModelPatchProjectDir)\.github"
+                   Condition="'$(_CoreOneModelPatchRepoRoot)' != '$(_CoreOneModelPatchProjectDir)' and Exists('$(_CoreOneModelPatchProjectDir)\.github') and $([System.IO.Directory]::GetFiles('$(_CoreOneModelPatchProjectDir)\.github').Length) == 0 and $([System.IO.Directory]::GetDirectories('$(_CoreOneModelPatchProjectDir)\.github').Length) == 0"
+                   ContinueOnError="true" />
+    </Target>
+
+</Project>

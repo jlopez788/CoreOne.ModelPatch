@@ -5,7 +5,9 @@ namespace CoreOne.ModelPatch;
 internal static class NJson
 {
     private static readonly NewtonSettings _settings = new() {
-        TypeNameHandling = TypeNameHandling.None
+        TypeNameHandling = TypeNameHandling.None,
+        NullValueHandling = NullValueHandling.Ignore,
+        ReferenceLoopHandling = ReferenceLoopHandling.Ignore
     };
 
     public static T? Deserialize<T>(string json) => JsonConvert.DeserializeObject<T>(json, _settings) ?? default;

@@ -1,9 +1,10 @@
-﻿using CoreOne.ModelPatch.Services;
-using Microsoft.Extensions.DependencyInjection;
-
 namespace CoreOne.ModelPatch.Extensions;
 
-internal static class ModelOptionExtensions
+public readonly record struct DeltaFieldLookup(Delta Delta, Metadata Metadata);
+
+public readonly record struct DeltaFieldMatch(bool Found, string Key, object? Value);
+
+public static class ModelOptionExtensions
 {
     public static string GetPreferredName(this ModelOptions options, Metadata meta)
     {
@@ -11,7 +12,25 @@ internal static class ModelOptionExtensions
     }
 
     /// <summary>
-    /// Registers a per-type key generator that takes precedence over the default <see cref="ModelOptions.KeyGenerator"/>.
+    /// Resolves a field value from a delta by checking the configured preferred name first, then falling back to the CLR property name.
+    /// </summary>
+    public static DeltaFieldMatch ResolveDeltaField(this ModelOptions options, DeltaFieldLookup lookup)
+    {
+        var preferredName = options.GetPreferredName(lookup.Metadata);
+        if (lookup.Delta.TryGetValue(preferredName, out var preferredValue))
+            return new DeltaFieldMatch(true, preferredName, preferredValue);
+
+        if (!string.Equals(preferredName, lookup.Metadata.Name, StringComparison.OrdinalIgnoreCase) &&
+            lookup.Delta.TryGetValue(lookup.Metadata.Name, out var clrValue))
+        {
+            return new DeltaFieldMatch(true, lookup.Metadata.Name, clrValue);
+        }
+
+        return new DeltaFieldMatch(false, preferredName, null);
+    }
+
+    /// <summary>
+    /// Registers a per-type key generator that takes precedence over DI <see cref="IKeyGenerator{TKey}"/> registrations.
     /// </summary>
     public static ModelOptions AddKeyGenerator<TKey>(this ModelOptions options, IKeyGenerator<TKey> generator) where TKey : notnull
     {
@@ -24,16 +43,26 @@ internal static class ModelOptionExtensions
     /// <list type="number">
     ///   <item><see cref="ModelOptions.KeyGenerators"/> registry (explicit per-type)</item>
     ///   <item>DI open-generic <c>IKeyGenerator&lt;TKey&gt;</c></item>
-    ///   <item><see cref="ModelOptions.KeyGenerator"/> fallback</item>
     /// </list>
     /// </summary>
-    internal static IKeyGenerator GetKeyGenerator(this ModelOptions options, IServiceProvider services, Type keyType)
+    internal static IKeyGenerator? TryGetKeyGenerator(this ModelOptions options, KeyGeneratorLookup lookup)
     {
-        if (options.KeyGenerators.TryGetValue(keyType, out var registered))
+        var resolvedType = Nullable.GetUnderlyingType(lookup.KeyType) ?? lookup.KeyType;
+        if (options.KeyGenerators.TryGetValue(lookup.KeyType, out var registered))
             return registered;
+        if (resolvedType != lookup.KeyType && options.KeyGenerators.TryGetValue(resolvedType, out var underlyingRegistered))
+            return underlyingRegistered;
 
-        var genericType = typeof(IKeyGenerator<>).MakeGenericType(keyType);
-        return services.GetService(genericType) is IKeyGenerator service ? service :
-            throw new InvalidOperationException($"Key generator is not currently registered for type {keyType.Name}");
+        try
+        {
+            var genericType = typeof(IKeyGenerator<>).MakeGenericType(resolvedType);
+            return lookup.Services.GetService(genericType) as IKeyGenerator;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
     }
 }
+
+internal readonly record struct KeyGeneratorLookup(IServiceProvider Services, Type KeyType);

@@ -2,7 +2,7 @@ namespace CoreOne.ModelPatch.Abstract;
 
 /// <summary>
 /// Base interface for all model patch plugins.
-/// Plugins are executed in order of their Order property (ascending).
+/// Plugins are executed in descending order of their Order property (higher values execute first).
 /// </summary>
 public interface IModelPatchPlugin
 {

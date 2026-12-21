@@ -11,18 +11,19 @@ internal static class ModelContextExtensions
     public static DataList<ModelContext, Delta> GetChildren(this ModelContext context, ModelOptions options, Delta delta)
     {
         var data = new DataList<ModelContext, Delta>();
-        var keys = new HashSet<string>(delta.Keys, MStringComparer.OrdinalIgnoreCase);
-        var children = context.Properties.Where(p => keys.Contains(options.GetPreferredName(p.Value)) && IsCollectionType(p.Value.FPType));
+        var children = context.Properties.Where(p => IsEntityCollectionType(p.Value.FPType));
         foreach (var child in children)
         {
-            var name = options.GetPreferredName(child.Value);
-            var content = delta.Get(name, () => delta.FirstOrDefault(p => p.Key.Matches(child.Key)).Value);
-            if (content is JArray array)
+            var match = options.ResolveDeltaField(new DeltaFieldLookup(delta, child.Value));
+            if (match.Found && match.Value is JArray array)
             {
                 var type = MetaType.GetUnderlyingType(child.Value.FPType);
                 var key = new ModelContext(type, FindInverseProperty(child.Value, type));
                 foreach (var entry in array)
                 {
+                    if (entry is not JObject)
+                        continue;
+
                     var inner = entry.ToObject<Delta>();
                     if (inner is not null)
                         data.Add(key, inner);
@@ -51,7 +52,7 @@ internal static class ModelContextExtensions
                 childLink = metas.FirstOrDefault(p => test.Contains(p.Name)).Name;
             }
 
-            return new ModelLink(parentLink ?? [], childLink);
+            return new ModelLink(parentLink ?? [], childLink ?? string.Empty);
         }
     }
 
@@ -63,18 +64,45 @@ internal static class ModelContextExtensions
         if (context.IsValid)
         {
             var param = Expression.Parameter(typeof(T), "instance");
-            var body = context.GetPrimaryKeys()
-              .Select(entry => entry.ToDictionary(p => p.Name, GetValue))
-              .Aggregate((Expression?)null, BuildDataExpression);
-            var lambda = body is not null ? Expression.Lambda<Func<T, bool>>(body, param) : null;
+            var icore = typeof(ICoreId<,>);
+            var body = context.Keys
+                .Select(BuildKeyGroupValues)
+                .Where(data => data is not null)
+                .Aggregate((Expression?)null, BuildDataExpression!);
+            var lambda = Expression.Lambda<Func<T, bool>>(body ?? Expression.Constant(false), param);
             return new Result<Expression<Func<T, bool>>>(lambda, true);
 
-            object? GetValue(Metadata meta)
+            Dictionary<string, object?>? BuildKeyGroupValues(List<ModelKey> keyGroup)
             {
-                var name = options.GetPreferredName(meta);
-                var ovalue = delta.Get(name);
-                var value = Types.Parse(meta.FPType, ovalue);
-                return value.Model ?? meta.FPType.GetDefault();
+                var resolved = new Dictionary<string, object?>(keyGroup.Count, MStringComparer.OrdinalIgnoreCase);
+                var isSinglePrimaryKey = keyGroup.Count == 1 && keyGroup[0].IsPrimaryKey;
+                foreach (var key in keyGroup)
+                {
+                    var meta = context.Properties.Get(key.Name);
+                    if (meta == Metadata.Empty)
+                        return null;
+
+                    var match = options.ResolveDeltaField(new DeltaFieldLookup(delta, meta));
+                    if (!match.Found)
+                        return null;
+
+                    var parsed = Types.Parse(meta.FPType, match.Value);
+                    if (!parsed.Success || parsed.Model is null)
+                        return null;
+
+                    var val = parsed.Model;
+                    var underlying = Nullable.GetUnderlyingType(meta.FPType) ?? meta.FPType;
+                    if (val is Guid g && g == Guid.Empty)
+                        return null;
+                    if (underlying.Implements(icore) && Equals(val, underlying.GetDefault()))
+                        return null;
+                    if (isSinglePrimaryKey && underlying.IsValueType && Equals(val, underlying.GetDefault()))
+                        return null;
+
+                    resolved[meta.Name] = val;
+                }
+
+                return resolved.Count > 0 ? resolved : null;
             }
             Expression? BuildDataExpression(Expression? next, Dictionary<string, object?> data)
             {
@@ -86,7 +114,7 @@ internal static class ModelContextExtensions
             Expression BuildExpression(Expression? next, KeyValuePair<string, object?> kp)
             {
                 var member = Expression.Property(param, kp.Key);
-                var constant = Expression.Constant(kp.Value);
+                var constant = Expression.Constant(kp.Value, member.Type);
                 var expression = Expression.Equal(member, constant);
                 return next is null ? expression : Expression.AndAlso(next, expression);
             }
@@ -96,6 +124,15 @@ internal static class ModelContextExtensions
     }
 
     public static IResult<Expression<Func<T, bool>>> GetPrimaryKeysExpression<T>(this ModelProcessContext context, ModelOptions options) where T : class, new() => context.Context.GetPrimaryKeysExpression<T>(options, context.Delta);
+
+    private static bool IsEntityCollectionType(Type? type)
+    {
+        if (!IsCollectionType(type))
+            return false;
+
+        var elementType = MetaType.GetUnderlyingType(type!);
+        return elementType is not null && elementType.IsClass && elementType != Types.String && elementType != Types.Object;
+    }
 
     private static bool IsCollectionType(Type? type) => type is not null && (
             (type.IsGenericType && type.GetGenericTypeDefinition() == ICollectionT) // Direct match for generic ICollection<T>

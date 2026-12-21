@@ -1,7 +1,13 @@
+using Microsoft.Extensions.Options;
+
 namespace CoreOne.ModelPatch.Plugins;
 
-public class ModelAttributeValidationPlugin : IPrePatchPlugin
+public class ModelAttributeValidationPlugin(IOptions<ModelOptions> options) : IPrePatchPlugin
 {
+    private readonly ModelOptions _options = options.Value ?? new();
+
+    public ModelAttributeValidationPlugin() : this(Options.Create(new ModelOptions())) { }
+
     public int Order => 100;
     private record Info(Metadata Property, PatchRestrictAttribute Attribute);
 
@@ -17,8 +23,13 @@ public class ModelAttributeValidationPlugin : IPrePatchPlugin
             {
                 foreach (var property in properties)
                 {
+                    var match = _options.ResolveDeltaField(new DeltaFieldLookup(context.Delta, property.Property));
+                    if (!match.Found)
+                        continue;
+
                     if (property.Attribute.Scope == PatchRestrictionType.DenyUpdateSilently)
                     {
+                        context.Delta.Remove(match.Key);
                         context.Delta.Remove(property.Property.Name);
                     }
                     else if (property.Attribute.Scope == PatchRestrictionType.DenyUpdateBadRequest)

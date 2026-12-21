@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Options;
 using System.Runtime.CompilerServices;
 
 namespace CoreOne.ModelPatch.Services;
@@ -6,10 +7,31 @@ namespace CoreOne.ModelPatch.Services;
 /// Manages the plugin pipeline for model patching.
 /// Collects plugins from DI and executes them in order during patch operations.
 /// </summary>
-public class PatchPluginProvider(IEnumerable<IPrePatchPlugin> prePatchPlugins, IEnumerable<IPostPatchPlugin> postPatchPlugins, ILogger<PatchPluginProvider> logger)
+public class PatchPluginProvider
 {
-    private readonly ICollection<IPostPatchPlugin> _postPatchPlugins = [.. postPatchPlugins.OrderByDescending(p => p.Order)];
-    private readonly ICollection<IPrePatchPlugin> _prePatchPlugins = [.. prePatchPlugins.OrderByDescending(p => p.Order)];
+    private readonly ILogger<PatchPluginProvider> _logger;
+    private readonly ICollection<IPostPatchPlugin> _postPatchPlugins;
+    private readonly ICollection<IPrePatchPlugin> _prePatchPlugins;
+
+    public PatchPluginProvider(
+        IEnumerable<IPrePatchPlugin> prePatchPlugins,
+        IEnumerable<IPostPatchPlugin> postPatchPlugins,
+        ILogger<PatchPluginProvider> logger)
+        : this(prePatchPlugins, postPatchPlugins, Options.Create(new ModelOptions()), logger)
+    { }
+
+    public PatchPluginProvider(
+        IEnumerable<IPrePatchPlugin> prePatchPlugins,
+        IEnumerable<IPostPatchPlugin> postPatchPlugins,
+        IOptions<ModelOptions> options,
+        ILogger<PatchPluginProvider> logger)
+    {
+        var excluded = options.Value?.ExcludePlugins ?? [];
+        _logger = logger;
+        _prePatchPlugins = [.. prePatchPlugins.Where(p => !IsExcluded(p, excluded)).OrderByDescending(p => p.Order)];
+        _postPatchPlugins = [.. postPatchPlugins.Where(p => !IsExcluded(p, excluded)).OrderByDescending(p => p.Order)];
+    }
+
     /// <summary>
     /// Returns whether any plugins are registered.
     /// </summary>
@@ -20,7 +42,11 @@ public class PatchPluginProvider(IEnumerable<IPrePatchPlugin> prePatchPlugins, I
     /// </summary>
     public ValueTask<IResult> ExecutePostPatchPluginsAsync(ModelProcessContext context, CancellationToken cancellationToken = default)
     {
-        return ExecutePlugins(_postPatchPlugins, context.Type.Name, p => p.Execute(context, cancellationToken), cancellationToken);
+        return ExecutePlugins(new PluginExecutionRequest<IPostPatchPlugin>(
+            _postPatchPlugins,
+            context.Type.Name,
+            (plugin, ct) => plugin.Execute(context, ct),
+            nameof(ExecutePostPatchPluginsAsync)), cancellationToken);
     }
 
     /// <summary>
@@ -28,35 +54,54 @@ public class PatchPluginProvider(IEnumerable<IPrePatchPlugin> prePatchPlugins, I
     /// </summary>
     public ValueTask<IResult> ExecutePrePatchPluginsAsync(ModelProcessContext context, CancellationToken cancellationToken = default)
     {
-        return ExecutePlugins(_prePatchPlugins, context.Type.Name, p => p.Execute(context, cancellationToken), cancellationToken);
+        return ExecutePlugins(new PluginExecutionRequest<IPrePatchPlugin>(
+            _prePatchPlugins,
+            context.Type.Name,
+            (plugin, ct) => plugin.Execute(context, ct),
+            nameof(ExecutePrePatchPluginsAsync)), cancellationToken);
     }
 
-    private async ValueTask<IResult> ExecutePlugins<T>(IEnumerable<T> plugins, string entityName, Func<T, ValueTask<IResult>> callback, CancellationToken cancellationToken, [CallerMemberName] string? name = null) where T : notnull
+    private async ValueTask<IResult> ExecutePlugins<T>(PluginExecutionRequest<T> request, CancellationToken cancellationToken) where T : notnull
     {
-        return await plugins.AggregateResultAsync(Result.Ok, async (next, plugin) => await processPlugin(plugin));
+        return await request.Plugins.AggregateResultAsync(Result.Ok, async (_, plugin) => await ProcessPlugin(plugin));
 
-        async ValueTask<IResult> processPlugin(T plugin)
+        async ValueTask<IResult> ProcessPlugin(T plugin)
         {
             try
             {
                 if (cancellationToken.IsCancellationRequested)
                     return Result.Fail("Task cancellation");
 
-                logger.LogDebug("Executing {name} plugin: {PluginType}", name, plugin.GetType().Name);
-                var result = await callback.Invoke(plugin).ConfigureAwait(false);
+                _logger.LogDebug("Executing {name} plugin: {PluginType}", request.PhaseName, plugin.GetType().Name);
+                var result = await request.Callback.Invoke(plugin, cancellationToken).ConfigureAwait(false);
                 if (!result.Success)
                 {
-                    logger.LogWarning("{name} plugin {PluginType} failed for entity {EntityType}: {Message}", name, plugin.GetType().Name, entityName, result.Message);
+                    _logger.LogWarning("{name} plugin {PluginType} failed for entity {EntityType}: {Message}", request.PhaseName, plugin.GetType().Name, request.EntityName, result.Message);
                     return result;
                 }
             }
             catch (Exception ex)
             {
-                logger.LogEntryX(ex, "{name} plugin {PluginType} failed for entity {EntityType}", name, plugin.GetType().Name, entityName);
+                _logger.LogEntryX(ex, "{name} plugin {PluginType} failed for entity {EntityType}", request.PhaseName, plugin.GetType().Name, request.EntityName);
                 return Result.FromException(ex);
             }
 
             return Result.Ok;
         }
     }
+
+    private static bool IsExcluded(object plugin, HashSet<Type> excluded)
+    {
+        if (excluded.Count == 0)
+            return false;
+
+        var type = plugin.GetType();
+        return excluded.Contains(type) || excluded.Any(e => e.IsAssignableFrom(type));
+    }
+
+    private sealed record PluginExecutionRequest<T>(
+        IEnumerable<T> Plugins,
+        string EntityName,
+        Func<T, CancellationToken, ValueTask<IResult>> Callback,
+        [CallerMemberName] string PhaseName = "") where T : notnull;
 }

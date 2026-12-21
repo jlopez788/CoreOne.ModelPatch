@@ -1,4 +1,3 @@
-using CoreOne.ModelPatch.Services;
 using Microsoft.Extensions.Options;
 
 namespace CoreOne.ModelPatch.Plugins;
@@ -13,12 +12,16 @@ public class ConcurrencyTokenValidationPlugin(IOptions<ModelOptions> options) : 
 
     public ValueTask<IResult> Execute(ModelProcessContext context, CancellationToken cancellationToken = default)
     {
+        if (context.State != CrudType.Updated)
+            return ValueTask.FromResult(Result.Ok);
+
         var modelContext = context.Context;
         if (modelContext.ConcurrencyTokens.Count == 0)
             return ValueTask.FromResult(Result.Ok);
 
         var providedTokens = modelContext.ConcurrencyTokens
-            .Where(token => context.Delta.ContainsKey(_options.GetPreferredName(token)) || context.Delta.ContainsKey(token.Name))
+            .Select(token => (Token: token, Match: _options.ResolveDeltaField(new DeltaFieldLookup(context.Delta, token))))
+            .Where(item => item.Match.Found)
             .ToList();
 
         if (_options.RequireConcurrencyTokenForUpdates && providedTokens.Count == 0)
@@ -27,42 +30,60 @@ public class ConcurrencyTokenValidationPlugin(IOptions<ModelOptions> options) : 
         if (!_options.ValidateConcurrencyTokens || providedTokens.Count == 0)
             return ValueTask.FromResult(Result.Ok);
 
-        foreach (var token in providedTokens)
+        foreach (var (token, match) in providedTokens)
         {
-            var fieldName = _options.GetPreferredName(token);
-            var rawValue = context.Delta.TryGetValue(fieldName, out object? tokenValue) ? tokenValue : context.Delta[token.Name];
             var expected = token.GetValue(context.Model);
-            var incoming = ConvertTokenValue(token.FPType, rawValue);
-            if (!TokenEquals(token.FPType, expected, incoming))
+            var converted = ConvertTokenValue(token.FPType, match.Value);
+            if (!converted.Success)
+                return ValueTask.FromResult(Result.Fail($"Invalid concurrency token format for {context.Type.Name}.{token.Name}"));
+
+            if (!TokenEquals(new TokenComparison(token.FPType, expected, converted.Model)))
                 return ValueTask.FromResult(Result.Fail($"Concurrency token mismatch for {context.Type.Name}.{token.Name}"));
         }
 
         return ValueTask.FromResult(Result.Ok);
     }
 
-    private static object? ConvertTokenValue(Type type, object? value)
+    private static IResult<object?> ConvertTokenValue(Type type, object? value)
     {
         if (value is null)
-            return null;
+            return new Result<object?>(null, true);
 
         if (type == typeof(byte[]))
         {
-            return value switch {
-                byte[] bytes => bytes,
-                IEnumerable<byte> sequence => sequence.ToArray(),
-                string encoded => Convert.FromBase64String(encoded),
-                _ => value
-            };
+            if (value is byte[] bytes)
+                return new Result<object?>(bytes, true);
+            if (value is IEnumerable<byte> sequence)
+                return new Result<object?>(sequence.ToArray(), true);
+            if (value is string encoded)
+            {
+                var buffer = new byte[encoded.Length];
+                return Convert.TryFromBase64String(encoded, buffer, out var bytesWritten)
+                    ? new Result<object?>(buffer[..bytesWritten], true)
+                    : Result.Fail<object?>("Invalid Base64 concurrency token");
+            }
+
+            return Result.Fail<object?>("Unsupported byte[] concurrency token value");
         }
 
         var parsed = Types.Parse(type, value);
-        return parsed.Success ? parsed.Model : value;
+        return parsed.Success
+            ? new Result<object?>(parsed.Model, true)
+            : Result.Fail<object?>("Unable to parse concurrency token");
     }
 
-    private static bool TokenEquals(Type type, object? left, object? right)
+    private static bool TokenEquals(TokenComparison comparison)
     {
-        return (left is null && right is null) || (left is not null && right is not null && (type == typeof(byte[]))
-            ? ((byte[])left).SequenceEqual((byte[])right)
-            : left?.Equals(right) == true);
+        if (comparison.Left is null && comparison.Right is null)
+            return true;
+        if (comparison.Left is null || comparison.Right is null)
+            return false;
+
+        if (comparison.TokenType == typeof(byte[]))
+            return comparison.Left is byte[] leftBytes && comparison.Right is byte[] rightBytes && leftBytes.SequenceEqual(rightBytes);
+
+        return Equals(comparison.Left, comparison.Right);
     }
+
+    private readonly record struct TokenComparison(Type TokenType, object? Left, object? Right);
 }

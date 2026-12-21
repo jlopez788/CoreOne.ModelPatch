@@ -54,10 +54,24 @@ public sealed class TransactionState : IResult, IAsyncDisposable
     /// <summary>
     /// Commits all pending changes in the transaction
     /// </summary>
-    public async Task Commit()
+    public async Task<IResult> Commit(CancellationToken cancellationToken = default)
     {
-        await Utility.SafeAwait(Transaction?.CommitAsync());
-        ClearTransaction();
+        if (Transaction is null)
+            return Result.Ok;
+
+        try
+        {
+            await Transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return Result.Ok;
+        }
+        catch (Exception ex)
+        {
+            return Result.FromException(ex);
+        }
+        finally
+        {
+            await ClearTransactionAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -65,22 +79,35 @@ public sealed class TransactionState : IResult, IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
-        await Rollback();
+        await Rollback(CancellationToken.None).ConfigureAwait(false);
         GC.SuppressFinalize(this);
     }
 
     /// <summary>
     /// Discards all pending changes in the transaction
     /// </summary>
-    public async Task Rollback()
+    public async Task Rollback(CancellationToken cancellationToken = default)
     {
-        await Utility.SafeAwait(Transaction?.RollbackAsync());
-        ClearTransaction();
+        try
+        {
+            if (Transaction is not null)
+                await Transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best-effort rollback on failure or disposal path
+        }
+        finally
+        {
+            await ClearTransactionAsync().ConfigureAwait(false);
+        }
     }
 
-    private void ClearTransaction()
+    private async ValueTask ClearTransactionAsync()
     {
         Interlocked.Exchange(ref _Disposed, true);
-        Interlocked.Exchange(ref Transaction, null)?.Dispose();
+        var transaction = Interlocked.Exchange(ref Transaction, null);
+        if (transaction is not null)
+            await transaction.DisposeAsync().ConfigureAwait(false);
     }
 }
